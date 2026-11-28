@@ -1,10 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ShellContext, TerminalLine, TerminalSegment } from '../types/game';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, RotateCcw, X } from 'lucide-react';
+import { getAllKnownToolCommands } from '../engine/kaliToolsEngine';
+import { computeZshAutosuggestion, highlightZshCommand } from '../engine/zshHighlight';
+import {
+  ShellContext,
+  TerminalLine,
+  TerminalSegment,
+  TerminalSession,
+  VirtualFile,
+} from '../types/game';
 
 interface TerminalWindowProps {
+  sessions: TerminalSession[];
+  activeSessionId: string;
+  onSelectSession: (id: string) => void;
+  onAddSession: () => void;
+  onCloseSession: (id: string) => void;
   lines: TerminalLine[];
   shell: ShellContext;
   commandHistory: string[];
+  autosuggestHistory: string[];
+  installedPackages: string[];
+  currentFiles: VirtualFile[];
   input: string;
   onInputChange: (next: string) => void;
   cursorPos: number;
@@ -12,131 +29,142 @@ interface TerminalWindowProps {
   onExecute: (command: string) => void;
   onInterrupt: () => void;
   onClear: () => void;
+  onResetSession: () => void;
+  onOpenCatalog: () => void;
   isMaximized: boolean;
   onToggleMaximize: () => void;
   availableIps: string[];
 }
 
-const KNOWN_COMMANDS = [
-  'nmap',
-  'ping',
-  'traceroute',
-  'dig',
-  'curl',
-  'gobuster',
-  'dirb',
-  'dirbuster',
-  'ffuf',
-  'wfuzz',
-  'nikto',
-  'nuclei',
-  'whatweb',
-  'wappalyzer',
-  'sqlmap',
-  'wpscan',
-  'joomscan',
-  'wapiti',
-  'skipfish',
-  'commix',
-  'xsser',
-  'weevely',
-  'burpsuite',
-  'owasp-zap',
-  'caido',
-  'ftp',
-  'ssh',
-  'nc',
-  'mysql',
-  'redis-cli',
-  'hydra',
-  'john',
-  'jwt-tool',
-  'searchsploit',
-  'exploit',
-  'arp-scan',
+const BASE_SHELL_COMMANDS = [
+  'apt',
+  'sudo',
+  'su',
+  'ls',
+  'll',
+  'la',
+  'cd',
+  'pwd',
+  'cat',
+  'head',
+  'tail',
+  'grep',
+  'find',
+  'getcap',
   'ip',
   'ss',
-  'resolvectl',
-  'resolvconf',
   'systemctl',
+  'service',
   'journalctl',
-  'apt',
-  'timedatectl',
-  'chronyc',
-  'snap',
-  'netplan',
-  'ufw',
-  'do-release-upgrade',
-  'ubuntu-drivers',
-  'pro',
   'hostnamectl',
   'localectl',
   'loginctl',
   'networkctl',
   'nmcli',
-  'stty',
+  'resolvectl',
+  'resolvconf',
+  'timedatectl',
+  'chronyc',
+  'netplan',
+  'ufw',
   'uname',
   'whoami',
   'id',
-  'pwd',
-  'ls',
-  'll',
-  'cd',
-  'cat',
-  'grep',
-  'find',
-  'getcap',
-  'sudo',
-  'su',
+  'ps',
+  'env',
+  'echo',
   'base64',
   'python3',
-  'clear',
-  'help',
+  'stty',
   'man',
+  'help',
+  'clear',
   'exit',
 ];
 
-function segmentClass(color?: TerminalSegment['color'], bold?: boolean): string {
+function segmentClass(
+  color?: TerminalSegment['color'],
+  bold?: boolean,
+  underline?: boolean
+): string {
   const weight = bold ? 'font-bold ' : '';
+  const deco = underline ? 'underline underline-offset-2 ' : '';
+  const prefix = weight + deco;
   switch (color) {
     case 'green':
-      return weight + 'text-[#3ab54a]';
+      return prefix + 'text-[#5dc2a5]';
     case 'bright-green':
-      return weight + 'text-[#4ee44e]';
+      return prefix + 'text-[#4ee44e]';
     case 'blue':
-      return weight + 'text-[#4e7bff]';
+      return prefix + 'text-[#4e7bff]';
     case 'bright-blue':
-      return weight + 'text-[#5c94ff]';
+      return prefix + 'text-[#5c94ff]';
     case 'cyan':
-      return weight + 'text-[#39c5bb]';
+      return prefix + 'text-[#39c5bb]';
     case 'yellow':
-      return weight + 'text-[#e5c07b]';
+      return prefix + 'text-[#e5c07b]';
     case 'red':
-      return weight + 'text-[#f14c4c]';
+      return prefix + 'text-[#f14c4c]';
     case 'magenta':
-      return weight + 'text-[#c678dd]';
+      return prefix + 'text-[#c678dd]';
     case 'dim':
-      return weight + 'text-[#7a7a7a]';
+      return prefix + 'text-[#7a8290]';
     case 'white':
-      return weight + 'text-[#ffffff]';
+      return prefix + 'text-[#f0f6fc]';
     case 'inverse':
-      return weight + 'bg-[#d4d4d4] text-[#000000] px-0.5';
+      return prefix + 'bg-[#d4d4d4] text-[#000000] px-0.5';
     default:
-      return weight + 'text-[#d4d4d4]';
+      return prefix + 'text-[#d4d8e0]';
   }
 }
 
 export function formatPromptPath(cwd: string, user: string, uid: number): string {
   const home = uid === 0 ? '/root' : `/home/${user}`;
-  if (cwd === home) return '~';
-  if (cwd.startsWith(home + '/')) return '~' + cwd.slice(home.length);
-  return cwd;
+  let tildePath = cwd;
+  if (cwd === home) tildePath = '~';
+  else if (cwd.startsWith(home + '/')) tildePath = '~' + cwd.slice(home.length);
+
+  // Match zsh %(6~.%-1~/…/%4~.%5~)
+  const parts = tildePath.split('/').filter(Boolean);
+  if (tildePath.startsWith('~/') && parts.length >= 6) {
+    return `${parts[0]}/…/${parts.slice(-4).join('/')}`;
+  }
+  if (!tildePath.startsWith('~') && parts.length >= 6) {
+    return `/${parts[0]}/…/${parts.slice(-4).join('/')}`;
+  }
+  return tildePath;
 }
 
+const KaliDragonGlyph: React.FC<{ isRoot?: boolean }> = ({ isRoot }) => (
+  <span
+    className={`inline-flex items-center justify-center mx-0.5 align-middle font-bold ${
+      isRoot ? 'text-[#f14c4c]' : 'text-[#4e7bff]'
+    }`}
+    aria-hidden="true"
+  >
+    <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2.1">
+      <circle cx="12" cy="12" r="9.5" strokeOpacity="0.9" />
+      <path
+        d="M7.5 13.5c1.8-3.8 5.2-5.4 8.5-5.2-1.8 1.3-2.5 2.4-2.3 3.7 1.4-.3 2.5.1 3.3 1.2-2.2 0-3.4.9-3.9 2.8-.6-1.5-1.7-2.2-3.4-2 .8-1 .5-1.9-2.2-.5z"
+        fill="currentColor"
+        stroke="none"
+      />
+    </svg>
+  </span>
+);
+
 export const TerminalWindow: React.FC<TerminalWindowProps> = ({
+  sessions,
+  activeSessionId,
+  onSelectSession,
+  onAddSession,
+  onCloseSession,
   lines,
   shell,
   commandHistory,
+  autosuggestHistory,
+  installedPackages,
+  currentFiles,
   input,
   onInputChange,
   cursorPos,
@@ -144,26 +172,58 @@ export const TerminalWindow: React.FC<TerminalWindowProps> = ({
   onExecute,
   onInterrupt,
   onClear,
+  onResetSession,
+  onOpenCatalog,
   isMaximized,
   onToggleMaximize,
   availableIps,
 }) => {
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const [isFocused, setIsFocused] = useState(true);
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const allKnownCommands = useMemo(
+    () => Array.from(new Set([...BASE_SHELL_COMMANDS, ...getAllKnownToolCommands()])),
+    []
+  );
+
   const promptPath = formatPromptPath(shell.cwd, shell.user, shell.uid);
   const promptSymbol = shell.uid === 0 ? '#' : '$';
-  const titleText = `${shell.user}@${shell.hostname}: ${promptPath}`;
+  const isRoot = shell.uid === 0;
+  // %F{%(#.blue.green)} for frame, %B%F{%(#.red.blue)} for user/host/symbol
+  const frameColor = isRoot ? 'text-[#4e7bff]' : 'text-[#5dc2a5]';
+  const identColor = isRoot ? 'text-[#f14c4c] font-bold' : 'text-[#4e7bff] font-bold';
+
+  const clampedCursor = Math.max(0, Math.min(cursorPos, input.length));
+
+  const highlightedSegments = useMemo(
+    () =>
+      highlightZshCommand(input, {
+        shell,
+        installedPackages,
+        files: currentFiles,
+      }),
+    [input, shell, installedPackages, currentFiles]
+  );
+
+  const ghostSuffix = useMemo(() => {
+    if (clampedCursor !== input.length) return '';
+    return computeZshAutosuggestion(input, autosuggestHistory);
+  }, [input, clampedCursor, autosuggestHistory]);
+
+  useEffect(() => {
+    setHistoryIndex(-1);
+    inputRef.current?.focus();
+  }, [activeSessionId]);
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [lines]);
+  }, [lines, activeSessionId]);
 
-  // Keep native input selection synced with cursorPos
   useEffect(() => {
     const el = inputRef.current;
     if (el && document.activeElement === el) {
@@ -182,6 +242,7 @@ export const TerminalWindow: React.FC<TerminalWindowProps> = ({
   };
 
   const handleContainerMouseUp = () => {
+    if (openMenu) setOpenMenu(null);
     const selection = window.getSelection();
     if (!selection || selection.toString().length === 0) {
       inputRef.current?.focus();
@@ -286,10 +347,18 @@ export const TerminalWindow: React.FC<TerminalWindowProps> = ({
 
     if (e.key === 'Tab') {
       e.preventDefault();
+      // 1. Accept zsh-autosuggestions ghost suffix if displayed
+      if (ghostSuffix) {
+        const accepted = input + ghostSuffix;
+        onInputChange(accepted);
+        onCursorPosChange(accepted.length);
+        return;
+      }
+      // 2. Fallback: standard command / IP completion
       const parts = input.split(/\s+/);
       const last = parts[parts.length - 1] || '';
       if (parts.length <= 1) {
-        const match = KNOWN_COMMANDS.find((c) => c.startsWith(last.toLowerCase()));
+        const match = allKnownCommands.find((c) => c.startsWith(last.toLowerCase()));
         if (match) {
           const completed = match + ' ';
           onInputChange(completed);
@@ -307,132 +376,284 @@ export const TerminalWindow: React.FC<TerminalWindowProps> = ({
     }
   };
 
-  const clampedCursor = Math.max(0, Math.min(cursorPos, input.length));
-  const beforeCursor = input.slice(0, clampedCursor);
-  const atCursor = clampedCursor < input.length ? input[clampedCursor] : '';
-  const afterCursor = clampedCursor < input.length ? input.slice(clampedCursor + 1) : '';
+  const renderInputSegmentsWithCursor = () => {
+    const nodes: React.ReactNode[] = [];
+    let offset = 0;
+
+    highlightedSegments.forEach((seg, segIdx) => {
+      const start = offset;
+      const end = offset + seg.text.length;
+      const cls = segmentClass(seg.color, seg.bold, seg.underline);
+
+      if (clampedCursor >= start && clampedCursor < end) {
+        const localIdx = clampedCursor - start;
+        const before = seg.text.slice(0, localIdx);
+        const curChar = seg.text[localIdx];
+        const after = seg.text.slice(localIdx + 1);
+        if (before) {
+          nodes.push(
+            <span key={`s-${segIdx}-b`} className={cls}>
+              {before}
+            </span>
+          );
+        }
+        nodes.push(
+          <span
+            key={`s-${segIdx}-c`}
+            className={`${seg.bold ? 'font-bold ' : ''}${seg.underline ? 'underline underline-offset-2 ' : ''}${
+              isFocused ? 'bg-[#e6edf3] text-[#0e1117]' : 'border border-[#e6edf3] text-[#e6edf3]'
+            }`}
+          >
+            {curChar}
+          </span>
+        );
+        if (after) {
+          nodes.push(
+            <span key={`s-${segIdx}-a`} className={cls}>
+              {after}
+            </span>
+          );
+        }
+      } else {
+        nodes.push(
+          <span key={`s-${segIdx}`} className={cls}>
+            {seg.text}
+          </span>
+        );
+      }
+
+      offset = end;
+    });
+
+    if (clampedCursor >= input.length) {
+      if (ghostSuffix) {
+        nodes.push(
+          <span
+            key="ghost-cur"
+            className={
+              isFocused
+                ? 'bg-[#e6edf3] text-[#0e1117]'
+                : 'border border-[#e6edf3] text-[#6e7681]'
+            }
+          >
+            {ghostSuffix[0]}
+          </span>
+        );
+        if (ghostSuffix.length > 1) {
+          nodes.push(
+            <span key="ghost-rest" className="text-[#6e7681]">
+              {ghostSuffix.slice(1)}
+            </span>
+          );
+        }
+      } else {
+        nodes.push(
+          <span
+            key="end-cur"
+            className={`inline-block w-[8px] h-[15px] align-middle -mt-[2px] ${
+              isFocused ? 'bg-[#e6edf3] animate-pulse' : 'border border-[#e6edf3]'
+            }`}
+          />
+        );
+      }
+    }
+
+    return nodes;
+  };
+
+  const menuActions: Record<string, { label: string; action: () => void }[]> = {
+    File: [
+      { label: '新しいターミナル (+)', action: onAddSession },
+      { label: '画面をクリア (Ctrl+L)', action: onClear },
+      { label: 'セッションをリセット', action: onResetSession },
+    ],
+    Actions: [
+      { label: 'sudo apt update を実行', action: () => onExecute('sudo apt update') },
+      { label: '導入済みパッケージ一覧', action: () => onExecute('apt list --installed') },
+      { label: '全ツール一括導入 (kali-linux-large)', action: () => onExecute('sudo apt install kali-linux-large') },
+    ],
+    Edit: [
+      {
+        label: '入力行をクリア',
+        action: () => {
+          onInputChange('');
+          onCursorPosChange(0);
+        },
+      },
+      { label: 'コマンドを中断 (Ctrl+C)', action: onInterrupt },
+    ],
+    View: [
+      { label: isMaximized ? '標準サイズに戻す' : 'ターミナルを最大化', action: onToggleMaximize },
+    ],
+    Help: [
+      { label: 'ツール一覧 (help)', action: () => onExecute('help') },
+      { label: 'Kali Tools カタログ表示', action: onOpenCatalog },
+    ],
+  };
 
   return (
     <div
-      className={`flex flex-col border border-[#4a4a4a] bg-[#000000] shadow-2xl overflow-hidden ${
+      className={`flex flex-col rounded-xl border border-[#2a313c] bg-[#0e1117] shadow-2xl overflow-hidden ${
         isMaximized ? 'fixed inset-3 z-50' : 'h-full min-h-[540px]'
       }`}
     >
-      {/* Classic Windows 10 / WSL Title Bar matching user's reference screenshot */}
-      <div className="flex items-center justify-between h-[30px] bg-[#3b3b3b] border-b border-[#252525] select-none shrink-0">
-        <div className="flex items-center gap-2 pl-2.5 min-w-0">
-          <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-            <ellipse cx="12" cy="13.5" rx="6.5" ry="8" fill="#18181b" />
-            <ellipse cx="12" cy="14.5" rx="4.2" ry="5.5" fill="#f4f4f5" />
-            <circle cx="10.2" cy="8.5" r="1" fill="#ffffff" />
-            <circle cx="13.8" cy="8.5" r="1" fill="#ffffff" />
-            <circle cx="10.2" cy="8.5" r="0.45" fill="#000000" />
-            <circle cx="13.8" cy="8.5" r="0.45" fill="#000000" />
-            <polygon points="10.5,10.2 13.5,10.2 12,11.9" fill="#f59e0b" />
-            <ellipse cx="9" cy="20.8" rx="2.3" ry="1.1" fill="#f59e0b" />
-            <ellipse cx="15" cy="20.8" rx="2.3" ry="1.1" fill="#f59e0b" />
-          </svg>
-          <span className="text-[12px] text-[#e5e5e5] font-normal truncate tracking-tight">
-            {titleText}
-          </span>
+      {/* Kali QTerminal Multi-Tab Title Bar (+ button adds terminal tabs) */}
+      <div className="relative flex items-center gap-1.5 h-9 px-2.5 bg-[#181c24] border-b border-[#232833] select-none shrink-0 overflow-x-auto">
+        <button
+          type="button"
+          onClick={onAddSession}
+          title="新しいターミナルタブを追加"
+          className="w-6 h-6 rounded bg-[#232934] hover:bg-[#2f3644] text-slate-200 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+
+        <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto">
+          {sessions.map((sess, idx) => {
+            const sShell = sess.shellStack[sess.shellStack.length - 1];
+            const sPath = formatPromptPath(sShell.cwd, sShell.user, sShell.uid);
+            const isActive = sess.id === activeSessionId;
+            return (
+              <div
+                key={sess.id}
+                onClick={() => onSelectSession(sess.id)}
+                role="tab"
+                aria-selected={isActive}
+                className={`group flex items-center gap-2 px-2.5 h-7 rounded-md text-xs font-medium cursor-pointer shrink-0 transition-colors border ${
+                  isActive
+                    ? 'bg-[#0e1117] border-[#2e3645] text-[#e6edf3]'
+                    : 'bg-[#1c212b] border-transparent text-slate-400 hover:text-slate-200 hover:bg-[#222834]'
+                }`}
+              >
+                <span className="truncate max-w-[180px]">
+                  {sessions.length > 1 ? `[${idx + 1}] ` : ''}
+                  {sShell.user}@{sShell.hostname}: {sPath}
+                </span>
+                {sessions.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseSession(sess.id);
+                    }}
+                    title="このターミナルを閉じる"
+                    className="p-0.5 rounded hover:bg-[#2f3746] text-slate-400 hover:text-white transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Kali Menu Bar */}
+      <div className="relative flex items-center justify-between h-9 px-3 bg-[#131720] border-b border-[#202632] select-none shrink-0">
+        <div className="flex items-center gap-1 text-xs text-slate-300">
+          {(['File', 'Actions', 'Edit', 'View', 'Help'] as const).map((m) => (
+            <div key={m} className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((curr) => (curr === m ? null : m))}
+                className={`px-2 py-1 rounded transition-colors ${
+                  openMenu === m ? 'bg-[#252b37] text-white' : 'hover:bg-[#1e242f] hover:text-white'
+                }`}
+              >
+                {m}
+              </button>
+              {openMenu === m && (
+                <div className="absolute left-0 top-full mt-1 w-60 bg-[#1a1f29] border border-[#2f3746] rounded-md shadow-xl py-1 z-30">
+                  {menuActions[m].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        item.action();
+                        setOpenMenu(null);
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-xs text-slate-200 hover:bg-[#293242] transition-colors"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
 
-        <div className="flex items-center h-full shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onClear}
-            title="画面をクリア (Ctrl+L)"
-            className="w-11 h-full flex items-center justify-center text-[#cccccc] hover:bg-[#505050] transition-colors text-xs"
+            onClick={onResetSession}
+            title="現在のターミナルを初期状態にリセット"
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-300 hover:text-white hover:bg-[#1f2530] rounded-md transition-colors"
           >
-            <span className="w-2.5 h-[1px] bg-current block" />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleMaximize}
-            title={isMaximized ? '元のサイズに戻す' : '最大化'}
-            className="w-11 h-full flex items-center justify-center text-[#cccccc] hover:bg-[#505050] transition-colors"
-          >
-            <span className="w-2.5 h-2.5 border border-current block" />
-          </button>
-          <button
-            type="button"
-            onClick={onInterrupt}
-            title="現在の入力を中断 (Ctrl+C)"
-            className="w-11 h-full flex items-center justify-center text-[#cccccc] hover:bg-[#e81123] hover:text-white transition-colors text-xs"
-          >
-            ✕
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
           </button>
         </div>
       </div>
 
-      {/* Pure Black Terminal Canvas */}
+      {/* Kali Dark Terminal Canvas */}
       <div
         ref={scrollRef}
         onMouseUp={handleContainerMouseUp}
-        className="flex-1 bg-[#000000] p-2.5 overflow-y-auto win-terminal-scroll terminal-selection cursor-text font-mono text-[13.5px] leading-[1.32]"
+        className="flex-1 min-h-0 bg-[#0e1117] px-3.5 py-3 overflow-y-auto win-terminal-scroll terminal-selection cursor-text font-mono text-[13.5px] leading-[1.38]"
       >
         {lines.map((line) => (
           <div key={line.id} className="whitespace-pre-wrap break-all min-h-[18px]">
             {line.segments.map((seg, idx) => (
-              <span key={idx} className={segmentClass(seg.color, seg.bold)}>
+              <span key={idx} className={segmentClass(seg.color, seg.bold, seg.underline)}>
                 {seg.text}
               </span>
             ))}
           </div>
         ))}
 
-        {/* Active Prompt Line with true Left/Right movable cursor */}
-        <div className="flex items-start whitespace-pre-wrap break-all min-h-[18px]">
-          <span className="shrink-0 select-none">
-            <span className={shell.uid === 0 ? 'text-[#f14c4c] font-bold' : 'text-[#4ee44e]'}>
-              {shell.user}@{shell.hostname}
-            </span>
-            <span className="text-[#d4d4d4]">:</span>
-            <span className="text-[#5c94ff]">{promptPath}</span>
-            <span className="text-[#d4d4d4]">{promptSymbol} </span>
-          </span>
+        {/* Active Kali Two-Line Prompt with zsh-syntax-highlighting & zsh-autosuggestions */}
+        <div className="mt-0.5">
+          <div className="flex items-center whitespace-pre-wrap break-all leading-[1.35] select-none">
+            <span className={frameColor}>┌──(</span>
+            <span className={identColor}>{shell.user}</span>
+            <KaliDragonGlyph isRoot={isRoot} />
+            <span className={identColor}>{shell.hostname}</span>
+            <span className={frameColor}>)-[</span>
+            <span className="text-[#e6edf3] font-bold">{promptPath}</span>
+            <span className={frameColor}>]</span>
+          </div>
 
-          <div className="relative flex-1 min-w-[40px]">
-            <span className="text-[#d4d4d4] whitespace-pre-wrap break-all">
-              {beforeCursor}
-              {atCursor ? (
-                <span
-                  className={
-                    isFocused
-                      ? 'bg-[#d4d4d4] text-[#000000]'
-                      : 'border border-[#d4d4d4] text-[#d4d4d4]'
-                  }
-                >
-                  {atCursor}
-                </span>
-              ) : (
-                <span
-                  className={`inline-block w-[8px] h-[15px] align-middle -mt-[2px] ${
-                    isFocused ? 'bg-[#d4d4d4] animate-pulse' : 'border border-[#d4d4d4]'
-                  }`}
-                />
-              )}
-              {afterCursor}
+          <div className="flex items-start whitespace-pre-wrap break-all min-h-[19px]">
+            <span className="shrink-0 select-none">
+              <span className={frameColor}>└─</span>
+              <span className={identColor}>{promptSymbol} </span>
             </span>
 
-            <input
-              ref={inputRef}
-              type="text"
-              value={input}
-              onChange={handleInputChange}
-              onKeyDown={handleKeyDown}
-              onKeyUp={syncCursorFromInput}
-              onClick={syncCursorFromInput}
-              onSelect={syncCursorFromInput}
-              onFocus={() => setIsFocused(true)}
-              onBlur={() => setIsFocused(false)}
-              autoFocus
-              spellCheck={false}
-              autoCapitalize="off"
-              autoComplete="off"
-              aria-label="Terminal command input"
-              className="absolute inset-0 w-full h-full opacity-0 cursor-text"
-            />
+            <div className="relative flex-1 min-w-[40px]">
+              <span className="text-[#d4d8e0] whitespace-pre-wrap break-all">
+                {renderInputSegmentsWithCursor()}
+              </span>
+
+              <input
+                ref={inputRef}
+                type="text"
+                value={input}
+                onChange={handleInputChange}
+                onKeyDown={handleKeyDown}
+                onKeyUp={syncCursorFromInput}
+                onClick={syncCursorFromInput}
+                onSelect={syncCursorFromInput}
+                onFocus={() => setIsFocused(true)}
+                onBlur={() => setIsFocused(false)}
+                autoFocus
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                aria-label="Kali Terminal command input"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-text"
+              />
+            </div>
           </div>
         </div>
       </div>

@@ -91,58 +91,86 @@ export const ROCKYOU_WORDLIST = [
 
 export const LOCAL_INITIAL_FILES: VirtualFile[] = [
   {
-    path: '/home/user01',
+    path: '/home/kali',
     content: '',
-    owner: 'user01',
-    group: 'user01',
+    owner: 'kali',
+    group: 'kali',
     permissions: 'drwxr-xr-x',
     isDirectory: true,
   },
   {
-    path: '/home/user01/.bashrc',
+    path: '/home/kali/tools',
+    content: '',
+    owner: 'kali',
+    group: 'kali',
+    permissions: 'drwxr-xr-x',
+    isDirectory: true,
+  },
+  {
+    path: '/home/kali/tools/chisel',
+    content: '[ELF 64-bit LSB executable - chisel v1.10.0 fast TCP/UDP tunnel]\n',
+    owner: 'kali',
+    group: 'kali',
+    permissions: '-rwxr-xr-x',
+  },
+  {
+    path: '/home/kali/tools/linpeas.sh',
+    content: '#!/bin/sh\n# LinPEAS - Linux Privilege Escalation Awesome Script\n',
+    owner: 'kali',
+    group: 'kali',
+    permissions: '-rwxr-xr-x',
+  },
+  {
+    path: '/home/kali/tools/pspy64',
+    content: '[ELF 64-bit LSB executable - pspy64 unprivileged process snooper]\n',
+    owner: 'kali',
+    group: 'kali',
+    permissions: '-rwxr-xr-x',
+  },
+  {
+    path: '/home/kali/tools/winpeas.exe',
+    content: '[PE32+ executable (console) x86-64 - WinPEASany]\n',
+    owner: 'kali',
+    group: 'kali',
+    permissions: '-rwxr-xr-x',
+  },
+  {
+    path: '/home/kali/.bashrc',
     content: `# ~/.bashrc: executed by bash(1) for non-login shells.
-export PS1="\\[\\e[32m\\]\\u@\\h\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ "
+export PS1="\\[\\e[34m\\]┌──(\\[\\e[1;34m\\]\\u㉿\\h\\[\\e[0;34m\\])-[\\[\\e[1;37m\\]\\w\\[\\e[0;34m\\]]\\n└─\\$\\[\\e[0m\\] "
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 alias ll='ls -alF'
 alias la='ls -A'
 `,
-    owner: 'user01',
-    group: 'user01',
+    owner: 'kali',
+    group: 'kali',
     permissions: '-rw-r--r--',
   },
   {
-    path: '/home/user01/README.txt',
-    content: `NetStrike Lab ワークステーション (user01@user-PC)
+    path: '/home/kali/README.txt',
+    content: `Kali GNU/Linux Rolling Workstation (kali@kali)
 =================================================
-利用可能な主要セキュリティツール:
-  nmap          ポートスキャン / サービス検出 / NSEスクリプト
-  ping          ICMP疎通確認 / TTLによるOS推定
-  traceroute    ネットワーク経路トレース
-  dig           DNSレコード照会 / ゾーン転送 (AXFR)
-  curl          HTTP/HTTPSリクエスト送信・ヘッダ確認・インジェクション検証
-  gobuster      Webディレクトリ・隠しパス総当たり探索
-  ftp           FTP接続 (anonymousログイン / ファイル取得)
-  ssh           リモートシェル接続 (パスワード / 秘密鍵認証)
-  nc            Netcat (バナー取得 / ポート接続 / リバースシェル待受)
-  hydra         SSH / HTTP ログインパスワード辞書攻撃
-  john          ハッシュクラッカー (MD5 / SHA256 / shadow)
-  mysql         MySQLデータベースクライアント
-  redis-cli     RedisインメモリDBクライアント
-  searchsploit  サービスバージョンから既知CVE・エクスプロイト検索
-  exploit       既知脆弱性 (CVE) の検証・実行モジュール
-  jwt-tool      JWTトークンのデコード・署名改ざん (alg:none / 秘密鍵検証)
-  arp-scan      ローカルサブネット上のホスト探索
-  stty          端末ライン設定の表示・変更 (stty -a)
+パッケージ管理:
+  sudo apt update               Kaliリポジトリ情報を更新
+  sudo apt install <package>    未搭載ツール / メタパッケージ (kali-linux-large 等) を追加
+  apt search <keyword>          全Kaliツール (14カテゴリ) からキーワード検索
+  apt list --installed          インストール済みパッケージ一覧
+
+代表ツール:
+  nmap / masscan / rustscan / whois / dnsrecon / dig / gobuster / ffuf / nikto
+  sqlmap / commix / msfconsole / msfvenom / searchsploit / hydra / john / hashcat
+  responder / netexec / netdiscover / arp-scan / tcpdump / wireshark / enum4linux
+  nc / ncat / socat / proxychains4 / evil-winrm / foremost / steghide / exiftool
 `,
-    owner: 'user01',
-    group: 'user01',
+    owner: 'kali',
+    group: 'kali',
     permissions: '-rw-r--r--',
   },
   {
-    path: '/home/user01/.ssh',
+    path: '/home/kali/.ssh',
     content: '',
-    owner: 'user01',
-    group: 'user01',
+    owner: 'kali',
+    group: 'kali',
     permissions: 'drwx------',
     isDirectory: true,
   },
@@ -169,19 +197,30 @@ alias la='ls -A'
     permissions: '-rw-r--r--',
   },
   {
+    path: '/etc/apt/sources.list',
+    content: 'deb http://http.kali.org/kali kali-rolling main contrib non-free non-free-firmware\n',
+    owner: 'root',
+    group: 'root',
+    permissions: '-rw-r--r--',
+  },
+  {
     path: '/etc/hosts',
     content: `127.0.0.1       localhost
-127.0.1.1       user-PC
+127.0.1.1       kali
 10.10.1.10      devbox-01.lab
+10.10.1.15      urban-estates.lab
 10.10.1.20      portal-02.lab
 10.10.1.30      shop-03.lab
+10.10.1.35      aegis-med.lab
 10.10.1.40      legacy-04.lab
 10.10.1.50      webapp-05.lab
 10.10.1.60      cache-06.lab
+10.10.1.65      metro-bank.lab
 10.10.1.70      corp-07.lab
 10.10.1.80      diag-08.lab
 10.10.2.10      bastion-09.lab
 10.10.10.10     sovereign-10.lab
+10.10.10.20     vortex-custody.lab
 `,
     owner: 'root',
     group: 'root',

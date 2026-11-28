@@ -1,5 +1,8 @@
+import { findKaliTool, KALI_CATEGORIES, KALI_TOOLS } from '../data/kaliTools';
 import { LOCAL_INITIAL_FILES } from '../data/localFs';
 import { ServerConfig, ServerRuntimeState, ShellContext, TerminalLine } from '../types/game';
+import { getToolCliHelp } from './cliHelpCatalog';
+import { runKaliRegisteredTool } from './kaliToolsEngine';
 import {
   mkLine,
   runArpScan,
@@ -24,7 +27,7 @@ import {
   runSearchsploit,
   runSsh,
 } from './remoteClients';
-import { runSystemCommand } from './systemCommands';
+import { AptContext, runAptCommand, runSystemCommand } from './systemCommands';
 import { canReadFile, getEffectiveFiles, listDirectoryEntries, normalizePath } from './virtualFs';
 import { runWebSecTool } from './webSecTools';
 
@@ -36,24 +39,25 @@ export interface DispatchActions {
   setShellStack: React.Dispatch<React.SetStateAction<ShellContext[]>>;
   clearTerminal: () => void;
   terminalSize: { rows: number; cols: number };
+  installedPackages: string[];
+  onInstallPackages: (pkgs: string[]) => void;
+  onRemovePackages: (pkgs: string[]) => void;
 }
 
-function getHelpLines(): TerminalLine[] {
+function getHelpLines(installedCount: number): TerminalLine[] {
   return [
-    txt('=== NetStrike Lab 利用可能コマンド一覧 ===', 'cyan', true),
-    txt('[ネットワーク・偵察・スキャン]', 'bright-green'),
-    txt('  nmap / ping / traceroute / dig / arp-scan / ip / ss / netstat'),
-    txt('[Web診断・ファジング・プロキシ]', 'bright-green'),
-    txt('  curl / gobuster / dirb / dirbuster / ffuf / wfuzz / nikto / nuclei'),
-    txt('  whatweb / wappalyzer / sqlmap / commix / wpscan / joomscan / wapiti'),
-    txt('  skipfish / xsser / weevely / burpsuite / owasp-zap / caido / jwt-tool'),
-    txt('[接続・監査・エクスプロイト]', 'bright-green'),
-    txt('  ftp / ssh / nc / mysql / redis-cli / hydra / john / searchsploit / exploit'),
-    txt('[Linux・Ubuntuシステム管理]', 'bright-green'),
-    txt('  systemctl / journalctl / hostnamectl / localectl / loginctl / timedatectl'),
-    txt('  networkctl / nmcli / resolvectl / resolvconf / netplan / ufw / chronyc'),
-    txt('  apt / snap / pro / ubuntu-drivers / do-release-upgrade / stty / uname'),
-    txt('  ls / ll / cd / pwd / cat / grep / find / getcap / sudo / su / id / whoami'),
+    txt(`=== Kali GNU/Linux Tools (${KALI_TOOLS.length} ツール / 14カテゴリ · ${installedCount} パッケージ導入済) ===`, 'cyan', true),
+    txt('[パッケージ管理 (APT)]', 'bright-green'),
+    txt('  sudo apt update | sudo apt install <pkg|kali-linux-large> | apt search <kw> | apt list --installed'),
+    txt('[カテゴリ一覧]', 'bright-green'),
+    ...KALI_CATEGORIES.map((c) => {
+      const cmds = KALI_TOOLS.filter((t) => t.category === c.id)
+        .slice(0, 6)
+        .map((t) => t.cmd)
+        .join(', ');
+      return txt(`  ${c.name.padEnd(26)} (${c.jpName}): ${cmds}...`);
+    }),
+    txt("上部の「コマンド一覧」ボタンまたは 'apt search <キーワード>' ですべてのツールを確認できます。", 'dim'),
   ];
 }
 
@@ -131,6 +135,11 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
     let cmd = tokens[0];
     let args = tokens.slice(1);
 
+    // Handle ./script invocation like ./linpeas.sh, ./pspy64, ./chisel
+    if (cmd.startsWith('./')) {
+      cmd = cmd.slice(2);
+    }
+
     // Handle multi-word tool names like "Burp Suite" or "OWASP ZAP"
     if (cmd.toLowerCase() === 'burp' && args[0]?.toLowerCase() === 'suite') {
       cmd = 'burpsuite';
@@ -146,19 +155,47 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
     if (cmd === 'll') return runSingle(`ls -la ${args.join(' ')}`, stdinLines);
     if (cmd === 'la') return runSingle(`ls -A ${args.join(' ')}`, stdinLines);
 
+    const aptCtx: AptContext = {
+      installedPackages: actions.installedPackages,
+      onInstallPackages: actions.onInstallPackages,
+      onRemovePackages: actions.onRemovePackages,
+    };
+
+    // Check Kali package installation requirement on local Kali host
+    const kaliTool = findKaliTool(cmdLower);
+    if (
+      kaliTool &&
+      currentShell.hostId === 'local' &&
+      !actions.installedPackages.includes(kaliTool.pkg)
+    ) {
+      return [
+        txt(`Command '${cmd}' not found, but can be installed with:`, 'yellow'),
+        txt(`sudo apt install ${kaliTool.pkg}`, 'bright-green', true),
+      ];
+    }
+
+    // Authentic CLI -h / -hh / --help / --version outputs for Kali & system tools
+    const cliHelpLines = getToolCliHelp(cmdLower, args, kaliTool);
+    if (cliHelpLines) {
+      return cliHelpLines;
+    }
+
     switch (cmdLower) {
       case 'clear':
         actions.clearTerminal();
         return [];
 
       case 'help':
-        return getHelpLines();
+        return getHelpLines(actions.installedPackages.length);
 
       case 'man': {
         const topic = args[0];
-        if (!topic) return [txt('What manual page do you want? (例: man nmap, man curl)')];
-        if (topic === 'nmap') return runNmap(['--help'], toolCtx);
-        if (topic === 'stty') return [txt('STTY(1) - change and print terminal line settings. Try: stty -a')];
+        if (!topic) return [txt('What manual page do you want? (例: man nmap, man sqlmap)')];
+        const topicLower = topic.toLowerCase();
+        const topicTool = findKaliTool(topicLower);
+        const manHelp = getToolCliHelp(topicLower, ['--help'], topicTool);
+        if (manHelp) return manHelp;
+        if (topicLower === 'stty') return [txt('STTY(1) - change and print terminal line settings. Try: stty -a')];
         return [txt(`Manual entry for ${topic}: 'help' で概要と使用例を確認できます。`)];
       }
 
@@ -185,7 +222,7 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
         const srv = actions.servers.find((s) => s.id === currentShell.hostId);
         const info = srv
           ? `${srv.kernel} (${srv.os})`
-          : 'Linux user-PC 5.15.133.1-microsoft-standard-WSL2 #1 SMP x86_64 GNU/Linux';
+          : 'Linux kali 6.8.11-amd64 #1 SMP PREEMPT_DYNAMIC Kali 6.8.11-1kali2 x86_64 GNU/Linux';
         return [txt(args.includes('-a') ? info : 'Linux')];
       }
 
@@ -350,6 +387,13 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
         ];
 
       case 'sudo': {
+        const subCmd = (args[0] || '').toLowerCase();
+        if (currentShell.hostId === 'local' && (subCmd === 'apt' || subCmd === 'apt-get' || subCmd === 'apt-cache')) {
+          return runAptCommand(subCmd, args.slice(1), aptCtx);
+        }
+        if (currentShell.hostId === 'local' && args.length > 0 && args[0] !== '-l' && args[0] !== '--version') {
+          return runSingle(args.join(' '), stdinLines);
+        }
         const srv = actions.servers.find((s) => s.id === currentShell.hostId);
         const userObj = srv?.users.find((u) => u.username === currentShell.user);
         if (args[0] === '-l') {
@@ -362,7 +406,7 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
           ];
         }
         if (args[0] === '--version') {
-          const ver = srv?.privescVectors.sudoCve20213156 ? 'Sudo version 1.8.31' : 'Sudo version 1.9.13p3';
+          const ver = srv?.privescVectors.sudoCve20213156 ? 'Sudo version 1.8.31' : 'Sudo version 1.9.15p5';
           return [txt(ver)];
         }
         const targetBin = args[0];
@@ -414,12 +458,15 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
       case 'exit':
       case 'logout':
         if (actions.shellStack.length <= 1) {
-          return [txt('ローカル端末セッション (user01@user-PC) の最上位シェルです。', 'dim')];
+          return [txt('ローカル端末セッション (kali@kali) の最上位シェルです。', 'dim')];
         }
         actions.setShellStack((prev) => prev.slice(0, -1));
         return [txt(`logout — セッションを終了し、前のシェルに戻りました。`, 'cyan')];
 
       case 'nmap':
+        if (args.length === 0) {
+          return getToolCliHelp('nmap', ['-h'], kaliTool) || runNmap(args, toolCtx);
+        }
         return runNmap(args, toolCtx);
       case 'ping':
         return runPing(args, toolCtx);
@@ -432,6 +479,7 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
       case 'dig':
         return runDig(args, toolCtx);
       case 'curl':
+      case 'wget':
         return runCurl(args, toolCtx);
       case 'gobuster':
       case 'dirb':
@@ -439,12 +487,14 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
       case 'arp-scan':
         return runArpScan(args, toolCtx);
       case 'jwt-tool':
+      case 'jwt_tool':
         return runJwtTool(args);
       case 'ftp':
         return runFtp(args, toolCtx);
       case 'ssh':
         return runSsh(args, toolCtx);
       case 'nc':
+      case 'netcat':
         return runNc(args, toolCtx);
       case 'mysql':
         return runMysql(args, toolCtx);
@@ -460,13 +510,17 @@ export function executeTerminalCommand(rawInput: string, actions: DispatchAction
         return runExploitModule(args, toolCtx);
 
       default: {
-        const sysResult = runSystemCommand(cmdLower, args, currentShell, actions.servers);
+        const sysResult = runSystemCommand(cmdLower, args, currentShell, actions.servers, aptCtx);
         if (sysResult) return sysResult;
 
         const webSecResult = runWebSecTool(cmdLower, args, toolCtx);
         if (webSecResult) return webSecResult;
 
-        return [txt(`${cmd}: command not found ('help' で利用可能なツール一覧を表示)`, 'red')];
+        if (kaliTool) {
+          return runKaliRegisteredTool(kaliTool, args, toolCtx);
+        }
+
+        return [txt(`${cmd}: command not found ('apt search <kw>' または右上の「コマンド一覧」を参照)`, 'red')];
       }
     }
   };

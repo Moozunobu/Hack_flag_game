@@ -1,43 +1,57 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen } from 'lucide-react';
+import { CommandCatalogModal } from './components/CommandCatalogModal';
 import { HintsView } from './components/HintsView';
 import { LevelsView } from './components/LevelsView';
 import { MissionSidebar } from './components/MissionSidebar';
 import { ServerBuilder } from './components/ServerBuilder';
 import { formatPromptPath, TerminalWindow } from './components/TerminalWindow';
 import { WebPageView } from './components/WebPageView';
+import { DEFAULT_INSTALLED_PACKAGES, KALI_TOOLS } from './data/kaliTools';
 import { CAMPAIGN_SERVERS } from './data/levels';
+import { LOCAL_INITIAL_FILES } from './data/localFs';
 import { executeTerminalCommand } from './engine/commandDispatcher';
 import { mkLine } from './engine/networkTools';
+import { getEffectiveFiles } from './engine/virtualFs';
+import { highlightZshCommand } from './engine/zshHighlight';
 import {
   GameProgress,
   ServerConfig,
   ServerRuntimeState,
   ShellContext,
-  TerminalLine,
+  TerminalSession,
 } from './types/game';
 
 type ActiveTab = 'terminal' | 'webpage' | 'levels' | 'hints' | 'builder';
 
 const STORAGE_CUSTOM_SERVERS = 'netstrike_custom_servers_v1';
 const STORAGE_PROGRESS = 'netstrike_progress_v1';
+const STORAGE_INSTALLED_PKGS = 'netstrike_installed_pkgs_v1';
 
 const LOCAL_INITIAL_SHELL: ShellContext = {
   hostId: 'local',
-  hostname: 'user-PC',
+  hostname: 'kali',
   ip: '10.10.0.5',
-  user: 'user01',
+  user: 'kali',
   uid: 1000,
-  cwd: '/home/user01',
+  cwd: '/home/kali',
   env: {
-    USER: 'user01',
-    HOME: '/home/user01',
+    USER: 'kali',
+    HOME: '/home/kali',
     SHELL: '/bin/bash',
     TERM: 'xterm-256color',
   },
 };
 
-function createInitialTerminalLines(): TerminalLine[] {
-  return [];
+function createTerminalSession(id: string): TerminalSession {
+  return {
+    id,
+    shellStack: [LOCAL_INITIAL_SHELL],
+    lines: [],
+    commandHistory: [],
+    input: '',
+    cursorPos: 0,
+  };
 }
 
 function makeDefaultRuntime(): ServerRuntimeState {
@@ -100,12 +114,30 @@ export default function App() {
     return map;
   });
 
-  const [shellStack, setShellStack] = useState<ShellContext[]>([LOCAL_INITIAL_SHELL]);
-  const [terminalLines, setTerminalLines] = useState<TerminalLine[]>(createInitialTerminalLines);
-  const [commandHistory, setCommandHistory] = useState<string[]>([]);
-  const [terminalInput, setTerminalInput] = useState('');
-  const [terminalCursorPos, setTerminalCursorPos] = useState(0);
+  const nextTerminalSeq = useRef(2);
+  const [terminals, setTerminals] = useState<TerminalSession[]>(() => [createTerminalSession('term-1')]);
+  const [activeTerminalId, setActiveTerminalId] = useState<string>('term-1');
+  const [sharedCommandHistory, setSharedCommandHistory] = useState<string[]>([]);
   const [isTerminalMaximized, setIsTerminalMaximized] = useState(false);
+  const [showCommandCatalog, setShowCommandCatalog] = useState(false);
+
+  const activeTerminal = useMemo(
+    () => terminals.find((t) => t.id === activeTerminalId) || terminals[0],
+    [terminals, activeTerminalId]
+  );
+
+  const [installedPackages, setInstalledPackages] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_INSTALLED_PKGS);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed)) {
+        return Array.from(new Set([...DEFAULT_INSTALLED_PACKAGES, ...parsed]));
+      }
+      return DEFAULT_INSTALLED_PACKAGES;
+    } catch {
+      return DEFAULT_INSTALLED_PACKAGES;
+    }
+  });
 
   useEffect(() => {
     try {
@@ -123,6 +155,14 @@ export default function App() {
     }
   }, [progress]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_INSTALLED_PKGS, JSON.stringify(installedPackages));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [installedPackages]);
+
   const updateRuntime = useCallback(
     (serverId: string, updater: (prev: ServerRuntimeState) => ServerRuntimeState) => {
       setRuntimeMap((prev) => ({
@@ -133,75 +173,209 @@ export default function App() {
     []
   );
 
-  const handleExecuteCommand = useCallback(
-    (rawCommand: string) => {
-      const currentShell = shellStack[shellStack.length - 1];
-      const promptPath = formatPromptPath(currentShell.cwd, currentShell.user, currentShell.uid);
-      const sym = currentShell.uid === 0 ? '#' : '$';
+  const handleInstallPackages = useCallback((pkgs: string[]) => {
+    setInstalledPackages((prev) => Array.from(new Set([...prev, ...pkgs])));
+  }, []);
 
-      const echoLine = mkLine([
-        {
-          text: `${currentShell.user}@${currentShell.hostname}`,
-          color: currentShell.uid === 0 ? 'red' : 'bright-green',
-          bold: currentShell.uid === 0,
-        },
-        { text: ':', color: 'default' },
-        { text: promptPath, color: 'bright-blue' },
-        { text: `${sym} ${rawCommand}`, color: 'default' },
-      ]);
+  const handleRemovePackages = useCallback((pkgs: string[]) => {
+    const removeSet = new Set(pkgs.map((p) => p.toLowerCase()));
+    setInstalledPackages((prev) => prev.filter((p) => !removeSet.has(p.toLowerCase())));
+  }, []);
 
-      const trimmed = rawCommand.trim();
-      if (trimmed) {
-        setCommandHistory((prev) => [...prev.slice(-99), trimmed]);
-      }
+  const handleAddTerminal = useCallback(() => {
+    const newId = `term-${nextTerminalSeq.current++}`;
+    setTerminals((prev) => [...prev, createTerminalSession(newId)]);
+    setActiveTerminalId(newId);
+    setActiveTab('terminal');
+  }, []);
+
+  const handleCloseTerminal = useCallback(
+    (id: string) => {
+      setTerminals((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.findIndex((t) => t.id === id);
+        const filtered = prev.filter((t) => t.id !== id);
+        if (activeTerminalId === id) {
+          const fallback = filtered[Math.max(0, idx - 1)] || filtered[0];
+          if (fallback) setActiveTerminalId(fallback.id);
+        }
+        return filtered;
+      });
+    },
+    [activeTerminalId]
+  );
+
+  const handleActiveInputChange = useCallback(
+    (next: string) => {
+      setTerminals((prev) =>
+        prev.map((t) => (t.id === activeTerminal.id ? { ...t, input: next } : t))
+      );
+    },
+    [activeTerminal.id]
+  );
+
+  const handleActiveCursorPosChange = useCallback(
+    (pos: number) => {
+      setTerminals((prev) =>
+        prev.map((t) => (t.id === activeTerminal.id ? { ...t, cursorPos: pos } : t))
+      );
+    },
+    [activeTerminal.id]
+  );
+
+      const activeHostFiles = useMemo(() => {
+        const current = activeTerminal.shellStack[activeTerminal.shellStack.length - 1];
+        const base =
+          current.hostId === 'local'
+            ? LOCAL_INITIAL_FILES
+            : allServers.find((s) => s.id === current.hostId)?.files || [];
+        return getEffectiveFiles(base, runtimeMap[current.hostId]);
+      }, [activeTerminal.shellStack, allServers, runtimeMap]);
+
+      const handleExecuteCommand = useCallback(
+        (rawCommand: string) => {
+          const targetId = activeTerminal.id;
+          const targetShellStack = activeTerminal.shellStack;
+          const currentShell = targetShellStack[targetShellStack.length - 1];
+          const promptPath = formatPromptPath(currentShell.cwd, currentShell.user, currentShell.uid);
+          const sym = currentShell.uid === 0 ? '#' : '$';
+          const isRoot = currentShell.uid === 0;
+          const frameColor = isRoot ? 'blue' : 'green';
+          const identColor = isRoot ? 'red' : 'blue';
+
+          const baseFiles =
+            currentShell.hostId === 'local'
+              ? LOCAL_INITIAL_FILES
+              : allServers.find((s) => s.id === currentShell.hostId)?.files || [];
+          const currentHostFiles = getEffectiveFiles(baseFiles, runtimeMap[currentShell.hostId]);
+
+          const echoLine1 = mkLine([
+            { text: '┌──(', color: frameColor },
+            { text: `${currentShell.user}`, color: identColor, bold: true },
+            { text: '㉿', color: identColor, bold: true },
+            { text: `${currentShell.hostname}`, color: identColor, bold: true },
+            { text: ')-[', color: frameColor },
+            { text: promptPath, color: 'white', bold: true },
+            { text: ']', color: frameColor },
+          ]);
+          const highlightedCmd = highlightZshCommand(rawCommand, {
+            shell: currentShell,
+            installedPackages,
+            files: currentHostFiles,
+          });
+          const echoLine2 = mkLine([
+            { text: '└─', color: frameColor },
+            { text: `${sym} `, color: identColor, bold: true },
+            ...(highlightedCmd.length > 0 ? highlightedCmd : [{ text: rawCommand, color: 'default' as const }]),
+          ]);
+
+          const trimmed = rawCommand.trim();
+          if (trimmed) {
+            setSharedCommandHistory((prev) => [...prev.slice(-199), trimmed]);
+            setTerminals((prev) =>
+              prev.map((t) =>
+                t.id === targetId
+                  ? { ...t, commandHistory: [...t.commandHistory.slice(-99), trimmed] }
+                  : t
+              )
+            );
+          }
 
       if (trimmed === 'clear') {
-        setTerminalLines([]);
+        setTerminals((prev) =>
+          prev.map((t) => (t.id === targetId ? { ...t, lines: [] } : t))
+        );
         return;
       }
 
       let cleared = false;
+      const setSessionShellStack: React.Dispatch<React.SetStateAction<ShellContext[]>> = (updater) => {
+        setTerminals((prev) =>
+          prev.map((t) => {
+            if (t.id !== targetId) return t;
+            const nextStack = typeof updater === 'function' ? updater(t.shellStack) : updater;
+            return { ...t, shellStack: nextStack };
+          })
+        );
+      };
+
       const result = executeTerminalCommand(rawCommand, {
-        shellStack,
+        shellStack: targetShellStack,
         servers: allServers,
         runtimeMap,
         updateRuntime,
-        setShellStack,
+        setShellStack: setSessionShellStack,
         clearTerminal: () => {
           cleared = true;
-          setTerminalLines([]);
+          setTerminals((prev) =>
+            prev.map((t) => (t.id === targetId ? { ...t, lines: [] } : t))
+          );
         },
         terminalSize: { rows: 28, cols: 90 },
+        installedPackages,
+        onInstallPackages: handleInstallPackages,
+        onRemovePackages: handleRemovePackages,
       });
 
       if (!cleared) {
-        setTerminalLines((prev) => [...prev, echoLine, ...result]);
+        setTerminals((prev) =>
+          prev.map((t) =>
+            t.id === targetId ? { ...t, lines: [...t.lines, echoLine1, echoLine2, ...result] } : t
+          )
+        );
       }
     },
-    [shellStack, allServers, runtimeMap, updateRuntime]
+    [
+      activeTerminal,
+      allServers,
+      runtimeMap,
+      updateRuntime,
+      installedPackages,
+      handleInstallPackages,
+      handleRemovePackages,
+    ]
   );
 
   const handleInterrupt = useCallback(() => {
-    const currentShell = shellStack[shellStack.length - 1];
+    const targetId = activeTerminal.id;
+    const currentShell = activeTerminal.shellStack[activeTerminal.shellStack.length - 1];
     const promptPath = formatPromptPath(currentShell.cwd, currentShell.user, currentShell.uid);
     const sym = currentShell.uid === 0 ? '#' : '$';
-    setTerminalLines((prev) => [
-      ...prev,
-      mkLine([
-        {
-          text: `${currentShell.user}@${currentShell.hostname}`,
-          color: currentShell.uid === 0 ? 'red' : 'bright-green',
-        },
-        { text: ':' },
-        { text: promptPath, color: 'bright-blue' },
-        { text: `${sym} ^C` },
-      ]),
+    const isRoot = currentShell.uid === 0;
+    const frameColor = isRoot ? 'blue' : 'green';
+    const identColor = isRoot ? 'red' : 'blue';
+    const l1 = mkLine([
+      { text: '┌──(', color: frameColor },
+      { text: `${currentShell.user}`, color: identColor, bold: true },
+      { text: '㉿', color: identColor, bold: true },
+      { text: `${currentShell.hostname}`, color: identColor, bold: true },
+      { text: ')-[', color: frameColor },
+      { text: promptPath, color: 'white', bold: true },
+      { text: ']', color: frameColor },
     ]);
-  }, [shellStack]);
+    const l2 = mkLine([
+      { text: '└─', color: frameColor },
+      { text: `${sym} `, color: identColor, bold: true },
+      { text: '^C', color: 'default' },
+    ]);
+    setTerminals((prev) =>
+      prev.map((t) => (t.id === targetId ? { ...t, lines: [...t.lines, l1, l2] } : t))
+    );
+  }, [activeTerminal]);
 
   const handleClear = useCallback(() => {
-    setTerminalLines([]);
-  }, []);
+    const targetId = activeTerminal.id;
+    setTerminals((prev) =>
+      prev.map((t) => (t.id === targetId ? { ...t, lines: [] } : t))
+    );
+  }, [activeTerminal.id]);
+
+  const handleResetSession = useCallback(() => {
+    const targetId = activeTerminal.id;
+    setTerminals((prev) =>
+      prev.map((t) => (t.id === targetId ? createTerminalSession(targetId) : t))
+    );
+  }, [activeTerminal.id]);
 
   const handleSubmitFlag = (serverId: string, submitted: string) => {
     const clean = submitted.trim();
@@ -274,15 +448,17 @@ export default function App() {
   };
 
   const handleInsertFromHints = (cmd: string) => {
-    setTerminalInput(cmd);
-    setTerminalCursorPos(cmd.length);
+    const targetId = activeTerminal.id;
+    setTerminals((prev) =>
+      prev.map((t) => (t.id === targetId ? { ...t, input: cmd, cursorPos: cmd.length } : t))
+    );
     setActiveTab('terminal');
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0B0E14] text-slate-100">
-      {/* Top Bar Contract: Brand wordmark | 3 Tabs (ターミナル / Webページ / レベル一覧) | 1 Primary Action */}
-      <header className="flex items-center justify-between gap-8 px-6 h-14 border-b border-[#232A3B] bg-[#0E121A] shrink-0">
+      {/* Top Bar Contract: Brand wordmark | Navigation Tabs | Command Catalog & Builder Actions */}
+      <header className="flex items-center justify-between gap-6 px-6 h-14 border-b border-[#232A3B] bg-[#0E121A] shrink-0">
         <button
           type="button"
           onClick={() => setActiveTab('terminal')}
@@ -313,7 +489,20 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowCommandCatalog((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+              showCommandCatalog
+                ? 'bg-[#2f7cf6] border-[#2f7cf6] text-white'
+                : 'bg-[#1d222c] border-[#2d3442] text-slate-200 hover:bg-[#262c38]'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            コマンド一覧 ({KALI_TOOLS.length})
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveTab('builder')}
@@ -334,23 +523,34 @@ export default function App() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full">
             <div className="lg:col-span-8 h-full min-h-[480px]">
               <TerminalWindow
-                lines={terminalLines}
-                shell={shellStack[shellStack.length - 1]}
-                commandHistory={commandHistory}
-                input={terminalInput}
-                onInputChange={setTerminalInput}
-                cursorPos={terminalCursorPos}
-                onCursorPosChange={setTerminalCursorPos}
+                sessions={terminals}
+                activeSessionId={activeTerminal.id}
+                onSelectSession={setActiveTerminalId}
+                onAddSession={handleAddTerminal}
+                onCloseSession={handleCloseTerminal}
+                lines={activeTerminal.lines}
+                shell={activeTerminal.shellStack[activeTerminal.shellStack.length - 1]}
+                commandHistory={activeTerminal.commandHistory}
+                autosuggestHistory={sharedCommandHistory}
+                installedPackages={installedPackages}
+                currentFiles={activeHostFiles}
+                input={activeTerminal.input}
+                onInputChange={handleActiveInputChange}
+                cursorPos={activeTerminal.cursorPos}
+                onCursorPosChange={handleActiveCursorPosChange}
                 onExecute={handleExecuteCommand}
                 onInterrupt={handleInterrupt}
                 onClear={handleClear}
+                onResetSession={handleResetSession}
+                onOpenCatalog={() => setShowCommandCatalog(true)}
                 isMaximized={isTerminalMaximized}
                 onToggleMaximize={() => setIsTerminalMaximized((v) => !v)}
                 availableIps={allServers
                   .filter(
                     (s) =>
                       !s.requiresPivotFrom ||
-                      s.requiresPivotFrom === shellStack[shellStack.length - 1].hostId
+                      s.requiresPivotFrom ===
+                        activeTerminal.shellStack[activeTerminal.shellStack.length - 1].hostId
                   )
                   .map((s) => s.ip)}
               />
@@ -362,7 +562,7 @@ export default function App() {
                 selectedServer={selectedServer}
                 onSelectServer={setSelectedServerId}
                 runtime={runtimeMap[selectedServer.id] || DEFAULT_RUNTIME}
-                shellStack={shellStack}
+                shellStack={activeTerminal.shellStack}
                 progress={progress}
                 onSubmitFlag={handleSubmitFlag}
               />
@@ -407,6 +607,19 @@ export default function App() {
           />
         )}
       </main>
+
+      <CommandCatalogModal
+        isOpen={showCommandCatalog}
+        onClose={() => setShowCommandCatalog(false)}
+        installedPackages={installedPackages}
+        onInsertCommand={(cmd) => {
+          handleInsertFromHints(cmd);
+        }}
+        onInstallPackage={(pkg) => {
+          setActiveTab('terminal');
+          handleExecuteCommand(`sudo apt install ${pkg}`);
+        }}
+      />
     </div>
   );
 }

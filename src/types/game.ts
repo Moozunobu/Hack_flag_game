@@ -233,6 +233,7 @@ export interface TerminalSegment {
     | 'white'
     | 'inverse';
   bold?: boolean;
+  underline?: boolean;
 }
 
 export interface TerminalLine {
@@ -248,6 +249,15 @@ export interface ShellContext {
   uid: number;
   cwd: string;
   env: Record<string, string>;
+}
+
+export interface TerminalSession {
+  id: string;
+  shellStack: ShellContext[];
+  lines: TerminalLine[];
+  commandHistory: string[];
+  input: string;
+  cursorPos: number;
 }
 
 export interface ServerRuntimeState {
